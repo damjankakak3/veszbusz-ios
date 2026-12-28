@@ -1,0 +1,28 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.36863,0.24706,0.66667,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "bus.svg",
+          "name": "bus"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "iOS"
+    ]
+  }
+}

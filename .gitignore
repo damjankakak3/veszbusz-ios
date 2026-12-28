@@ -1,0 +1,17 @@
+.build/
+build/
+xtool/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+.env
+.env.*
+GoogleService-Info.plist
+*.mobileprovision
+*.p12
+Secrets.swift
+*.ipa
+*.zip
+shots/
+*.xcodeproj

@@ -6,8 +6,13 @@ enum PanelLevel: Int, CaseIterable { case low, middle, high }
 /// A panel over the foot of a page, which the rider can pull up and down.
 /// Not a system sheet: that is a page of its own, and closing the one under it could leave the sheet
 /// standing over the rest of the app, where nothing closed it any more.
+///
+/// On a phone lying on its side the same panel stands beside the page. It must not be another one: everything on it
+/// would be built anew in the middle of the turn.
 struct PullUpPanel<Content: View>: View {
     @Binding var level: PanelLevel
+    /// How wide it is beside the page, nil at its foot.
+    let side: Double?
     @ViewBuilder let content: Content
     @State private var pulled = Pulled()
 
@@ -15,14 +20,14 @@ struct PullUpPanel<Content: View>: View {
         // Nothing in here may read `pulled`: under a moving finger only the frame is laid out anew, not what stands in it.
         GeometryReader { space in
             let foot = space.safeAreaInsets.bottom, heights = heights(space.size.height + foot, foot)
-            let gap = floats && level != .high ? 8.0 : 0
-            PanelFrame(level: level, heights: heights, pulled: pulled, move: { move(to: $0) }, letGo: { letGo(heights, $0, $1) }) {
+            let gap = floats && level != .high && side == nil ? 8.0 : 0, room = space.size.height + foot
+            PanelFrame(level: level, heights: heights, side: side, lead: side == nil ? 0 : space.safeAreaInsets.leading, room: room, pulled: pulled, move: { move(to: $0) }, letGo: { letGo(heights, $0, $1) }) {
                 content
-                    .environment(\.panelPull, PanelPull(level: level, moved: { pulled.down = $0 }, ended: { letGo(heights, $0, $1) }))
+                    .environment(\.panelPull, side == nil ? PanelPull(level: level, moved: { pulled.down = $0 }, ended: { letGo(heights, $0, $1) }) : nil)
                     // Always as tall as the panel gets. What hangs out at the foot of a lower one is room to scroll into.
-                    .safeAreaPadding(.bottom, heights[2] - heights[level.rawValue] + max(foot, gap))
+                    .safeAreaPadding(.bottom, side == nil ? heights[2] - heights[level.rawValue] + max(foot, gap) : foot)
                     // And as wide as where it is at rest: with another width at each step every line of text is measured anew.
-                    .frame(width: max(0, space.size.width - 2 * gap), height: heights[2])
+                    .frame(width: side ?? max(0, space.size.width - 2 * gap), height: side == nil ? heights[2] : room)
             }
         }
     }
@@ -65,34 +70,44 @@ private struct PanelFrame<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let level: PanelLevel
     let heights: [Double]
+    let side: Double?
+    /// From there to the edge of the screen.
+    let lead: Double
+    /// From the top of the page to the foot of the screen.
+    let room: Double
     let pulled: Pulled
     let move: (PanelLevel) -> Void
     let letGo: (_ moved: Double, _ speed: Double) -> Void
     @ViewBuilder let content: Content
 
     var body: some View {
-        let height = min(max(heights[level.rawValue] - pulled.down, heights[0]), heights[2])
+        let height = side == nil ? min(max(heights[level.rawValue] - pulled.down, heights[0]), heights[2]) : room
         // From the middle up it grows out to the edges and lets nothing through.
-        let rise = max(0, (height - heights[1]) / max(1, heights[2] - heights[1]))
-        let gap = floats ? 8 * (1 - rise) : 0
+        let rise = side == nil ? max(0, (height - heights[1]) / max(1, heights[2] - heights[1])) : 0
+        let gap = floats && side == nil ? 8 * (1 - rise) : 0
         // An overlay, which has no say in the size: pulled all the way up the panel is taller than the
         // safe area, and would be lined up with its top instead of the foot of the screen.
-        Color.clear.allowsHitTesting(false).overlay(alignment: .bottom) {
+        Color.clear.allowsHitTesting(false).overlay(alignment: side == nil ? .bottom : .bottomLeading) {
             content
-                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(minWidth: 0, maxWidth: side ?? .infinity)
                 .frame(height: height - gap, alignment: .top)
+                .padding(.leading, lead)
+                // The same grounds beside the page and at its foot: others would stand in the new place at once, and what is written
+                // on them would follow without any.
                 // The dark map tints the glass so much that small text gets lost on it.
-                .background { if scheme == .dark { Color.black.opacity(0.45) } }
-                .background(surface.opacity(floats ? rise : 1))
+                .background(Color.black.opacity(scheme == .dark ? 0.45 : 0))
+                // Never quite gone: one that comes anew in the middle of a turn is in the new place at once.
+                .background(surface.opacity(side == nil && floats ? max(0.01, rise) : 1))
                 .clipShape(shape)
                 .background { if floats { Color.clear.glass(shape) } else { shape.fill(surface).shadow(color: .black.opacity(0.15), radius: 10) } }
-                .overlay(alignment: .top) { grabber }
+                .overlay(alignment: .top) { if side == nil { grabber } }
                 .padding([.horizontal, .bottom], gap)
+                .padding(.leading, -lead)
         }
         .background {
             Color.black.opacity(0.25 * rise).ignoresSafeArea()
                 .onTapGesture { move(.middle) }
-                .allowsHitTesting(level == .high).accessibilityHidden(true)
+                .allowsHitTesting(level == .high && side == nil).accessibilityHidden(true)
         }
         .ignoresSafeArea(edges: .bottom)
     }
@@ -121,13 +136,13 @@ private struct PanelFrame<Content: View>: View {
     }
 
     private var shape: UnevenRoundedRectangle {
-        let top = floats ? 40.0 : 12.0, bottom = floats ? 40.0 : 0
+        let top = side != nil ? 0 : floats ? 40.0 : 12.0, bottom = floats && side == nil ? 40.0 : 0
         return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
     }
 
     /// What a system sheet stands on. Two plain colours: an animation asks for them on the render thread,
     /// where Swift stops the app over a closure that was written in a view.
-    private var surface: Color { scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.118) : .white }
+    private var surface: Color { scheme == .light ? .white : side == nil ? Color(red: 0.11, green: 0.11, blue: 0.118) : .black }
 }
 
 /// How what stands on a panel moves it.
@@ -151,13 +166,10 @@ private struct PullsPanel: ViewModifier {
     let isScrolled: Bool
 
     func body(content: Content) -> some View {
-        if let pull {
-            // At its ends the panel has nowhere to go: there the finger scrolls, or pulls down to refresh.
-            let up = !isScrolled && pull.level != .high, down = !isScrolled && pull.level != .low
-            content.contentShape(.rect).gesture(Pull(begins: { $0 < 0 ? up : down }, moved: pull.moved, ended: pull.ended))
-        } else {
-            content
-        }
+        // At its ends the panel has nowhere to go: there the finger scrolls, or pulls down to refresh. Beside the page it never moves.
+        // One way for all of them: with an "if" the content would be built anew when the phone is turned.
+        let isFree = pull != nil && !isScrolled, up = isFree && pull?.level != .high, down = isFree && pull?.level != .low
+        content.contentShape(.rect).gesture(Pull(begins: { $0 < 0 ? up : down }, moved: { pull?.moved($0) }, ended: { pull?.ended($0, $1) }))
     }
 }
 

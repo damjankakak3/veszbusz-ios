@@ -70,13 +70,19 @@ Az IPA nincs fejlesztői tanúsítvánnyal aláírva, telepítéskor az iloader,
 
 ## Jó tudni
 
-Ha egy ismerősöd közös útra hív, az iPhone-ra nem jön róla értesítés. Kérd el tőle a linket, és illeszd be az Úton fülön.
+Ha egy ismerősöd közös útra hív, az iPhone-ra nem jön róla értesítés. Ha ő is iPhone-t használ, kérd el tőle a meghívó linket, és illeszd be az Úton fülön. Androidos ismerős közös útját iPhone-on csak nézni lehet, belépni nem.
 
 A kedvenc megállóid forgalmi zavarairól az app később szól, mint az androidos. Az is lehet, hogy hosszú úton a követés meríti az akkut, ez még nincs kimérve.
 
 ## Az adataidról
 
-Bejelentkezés nélkül a kedvenceid és az utazásaid a telefonon maradnak. A helyzetedet a közeli megállókhoz és a járat felismeréséhez a BKK szervere kapja meg, a tervezéshez pedig a VezBuszé. A megnyitott megállók azonosítóját is megkapja a VezBusz szervere, mert onnan jönnek a szokásos késések. Amíg az app nyitva van, ötpercenként elküld egy véletlenszerű azonosítót, a verziószámot és azt, hogy be vagy-e jelentkezve.
+Bejelentkezés nélkül a kedvenceid, a rutinjaid és az utazásaid a telefonon maradnak. Ha bejelentkezel, a legutóbbi kereséseiddel együtt felkerülnek a VezBusz szerverére, így a másik telefonodon is meglesznek.
+
+A helyzetedet a közeli megállókhoz és a járat felismeréséhez a BKK szervere kapja meg, a tervezéshez pedig a VezBuszé. A tervező az Apple-től kérdezi meg az utca nevét, ezért olyankor az Apple is megkapja a helyzetedet. A keresett szöveg a BKK-hoz és a VezBusz szerverére mehet, a vonatok adatai pedig egy harmadik forrásból jönnek.
+
+Ha megosztasz egy utat, a link birtokában bárki látja a járatot, a megállókat az időkkel, és azt, hol tart az út. Közös úton a megadott nevedet is. A pontos helyzeted nincs benne.
+
+A megnyitott megállók azonosítóját is megkapja a VezBusz szervere, mert onnan jönnek a szokásos késések. Amíg az app nyitva van, ötpercenként elküld egy véletlenszerű azonosítót, a verziószámot és azt, hogy be vagy-e jelentkezve.
 
 A részletek az [adatvédelmi tájékoztatóban](https://vezbusz.xtn.hu/privacy) vannak.
 

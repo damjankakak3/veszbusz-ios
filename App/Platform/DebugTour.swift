@@ -1,5 +1,5 @@
 #if DEBUG
-import Foundation
+import UIKit
 import VeszBuszCore
 
 /// Opens one screen straight from the launch environment, for pictures on
@@ -199,6 +199,20 @@ enum DebugTour {
             fflush(stdout)
         }
         if screen == "followed" { app.push(.trains(query: "")) }
+        if ProcessInfo.processInfo.environment["TURN"] != nil { await turn() }
+    }
+
+    /// Turns the page every four seconds, to every side and also right over.
+    @MainActor
+    private static func turn() async {
+        try? await Task.sleep(for: .seconds(8))
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        for (name, way) in [("right", UIInterfaceOrientationMask.landscapeRight), ("up", .portrait), ("left", .landscapeLeft), ("over", .landscapeRight), ("up", .portrait)] {
+            print("turn: \(name) \(Date().timeIntervalSince1970)")
+            fflush(stdout)
+            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: way))
+            try? await Task.sleep(for: .seconds(4))
+        }
     }
 
     @MainActor

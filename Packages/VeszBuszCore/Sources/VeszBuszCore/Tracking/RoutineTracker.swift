@@ -831,7 +831,8 @@ public final class RoutineTracker {
         // A timetable ride never runs past its destination.
         guard !phase.scheduleOnly, let destination = journey.destinationStopIndex else { return }
         // The feed can jump past the stop before the arrival is confirmed.
-        overshootCount = journey.currentStopIndex > destination ? overshootCount + 1 : 0
+        // A vehicle that is only made up, or silent, says nothing new about that.
+        if journey.currentStopIndex <= destination { overshootCount = 0 } else if tracker.trustsVehicle { overshootCount += 1 }
         if phase.overshot != (overshootCount > 0) {
             phase.overshot = overshootCount > 0
             state?.phase = .riding(phase)

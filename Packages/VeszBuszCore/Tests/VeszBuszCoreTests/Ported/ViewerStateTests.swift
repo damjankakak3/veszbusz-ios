@@ -122,11 +122,11 @@ private func active(_ s: ShareSnapshot?, updatedMin: Int = 7) -> PublicShareView
     @Test func aRoutineBetweenRidesShowsTheChainAndWhereTheNextRideLeaves() {
         let done = m2Leg(status: "done").with { $0.stops = []; $0.currentStopIndex = nil; $0.stopCount = 6 }
         let next = ShareLeg(
-            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Mátyásföld alsó",
+            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Rózsa utca",
             status: "upcoming", departure: at(18), arrival: at(30), delaySec: nil,
             stops: [], currentStopIndex: nil, stopCount: 7
         )
-        let s = snapshot(legs: [done, next], phase: "transfer", kind: "routine", final: ShareFinal(stopName: "Mátyásföld alsó", eta: at(30), delaySec: nil), transfer: ShareTransfer(atStop: "Örs vezér tere", candidates: [ShareTransferCandidate(route: h8, departure: at(18), live: false)]))
+        let s = snapshot(legs: [done, next], phase: "transfer", kind: "routine", final: ShareFinal(stopName: "Rózsa utca", eta: at(30), delaySec: nil), transfer: ShareTransfer(atStop: "Örs vezér tere", candidates: [ShareTransferCandidate(route: h8, departure: at(18), live: false)]))
         let trip = ViewerState(active(s), nowMs: t0 + 14 * 60_000).trip!
         #expect(trip.route.short == "H8")
         #expect(trip.chain.map(\.route.short) == ["M2", "H8"])
@@ -164,11 +164,11 @@ private func active(_ s: ShareSnapshot?, updatedMin: Int = 7) -> PublicShareView
     @Test func aRoutineListsEveryRideTheChangesBetweenThemAndTheOtherEndings() {
         let done = m2Leg(status: "done").with { $0.stops = []; $0.currentStopIndex = nil; $0.stopCount = 6 }
         let next = ShareLeg(
-            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Mátyásföld alsó",
+            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Rózsa utca",
             status: "upcoming", departure: at(18), arrival: at(30), delaySec: nil,
             stops: [], currentStopIndex: nil, stopCount: 7
         )
-        let s = snapshot(legs: [done, next], phase: "transfer", kind: "routine", final: ShareFinal(stopName: "Mátyásföld alsó", eta: at(30), delaySec: nil), transfer: ShareTransfer(atStop: "Örs vezér tere", candidates: [ShareTransferCandidate(route: h8, departure: at(18), live: false)]), alternatives: [ShareAlternative(routeChain: ["M2", "H5"], endStop: "Határ", eta: at(34))])
+        let s = snapshot(legs: [done, next], phase: "transfer", kind: "routine", final: ShareFinal(stopName: "Rózsa utca", eta: at(30), delaySec: nil), transfer: ShareTransfer(atStop: "Örs vezér tere", candidates: [ShareTransferCandidate(route: h8, departure: at(18), live: false)]), alternatives: [ShareAlternative(routeChain: ["M2", "H5"], endStop: "Határ", eta: at(34))])
         let trip = ViewerState(active(s), nowMs: t0 + 14 * 60_000).trip!
         let first = trip.rides[0], second = trip.rides[1]
         #expect(first.status == RideStatus.done)
@@ -190,7 +190,7 @@ private func active(_ s: ShareSnapshot?, updatedMin: Int = 7) -> PublicShareView
     }
     @Test func aChangeStillAheadIsNotMarkedAsHappeningNow() {
         let next = ShareLeg(
-            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Mátyásföld alsó",
+            route: h8, headsign: "Gödöllő", board: "Örs vezér tere", alight: "Rózsa utca",
             status: "upcoming", departure: at(12), arrival: at(30), delaySec: nil,
             stops: [], currentStopIndex: nil
         )

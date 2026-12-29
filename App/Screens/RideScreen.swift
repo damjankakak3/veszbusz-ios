@@ -140,34 +140,39 @@ struct RideView: View {
     @State private var follows = true
     /// The rider has moved the map. It goes back to the vehicle by itself: a map that is touched by accident must not lose it.
     @State private var looksAround = false
+    /// The map is where the rider has put it.
+    @State private var isMoved = false
+    /// The phone is being turned. What the map does meanwhile is not the rider's doing.
+    @State private var isTurning = false
+    /// Those the map had before the turn, until it stands upright again.
+    @State private var margins: EdgeInsets?
+    @State private var savesPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var level = PanelLevel.middle
     @State private var asksToStop = false
-    @State private var screenHeight = 0.0
-    /// Without the status bar and the foot of the screen.
-    @State private var room = CGSize.zero
+    @State private var page = MapPage()
 
     /// What the panel covers of the map in the middle and at its lowest.
     private static let middleRoom = 420.0, lowRoom = 250.0
+    /// And how wide it is beside the map, on a phone lying on its side.
+    private static let sideRoom = 380.0
     private static let pitch = 35.0
 
     var body: some View {
         // Not a group: turning the phone would run what comes and goes with the page once for each layout.
-        ZStack {
-            if height == .compact {
-                HStack(spacing: 0) {
-                    panel.frame(width: 380).background(Color(.systemBackground))
-                    map.overlay(alignment: .top) { controls }
+        ZStack(alignment: .leading) {
+            // One map for both ways to hold the phone, or there would be nothing to turn.
+            GeometryReader { space in
+                let page = MapPage(space), place = place(on: page)
+                MapStage(size: place.size, center: place.center, swings: swings, begin: begin, swing: swing, end: swung) {
+                    map.safeAreaPadding(margins ?? place.margins)
                 }
-            } else {
-                map
-                    // Always the same: when its margins change, the map is cut off and jumps until they are at rest.
-                    // Those of the lowest panel, so that Apple's name stands right above it and not in the middle of the map.
-                    .safeAreaPadding(.bottom, Self.lowRoom)
-                    .overlay { PullUpPanel(level: $level) { panel } }
-                    // Over the panel's shade, which covers the map: these have to work however far up the panel is.
-                    .overlay(alignment: .top) { controls }
+                .frame(width: page.size.width, height: page.size.height)
+                .ignoresSafeArea()
             }
+            PullUpPanel(level: $level, side: isWide ? Self.sideRoom : nil) { panel }
         }
+        // Over the panel's shade, which covers the map: these have to work however far up the panel is.
+        .overlay(alignment: .top) { controls.padding(.leading, isWide ? Self.sideRoom : 0) }
         // Pulling the list down refreshes it. The arrow folds the page away.
         .interactiveDismissDisabled()
         .whileVisible { await model.run(app.core) }
@@ -187,9 +192,13 @@ struct RideView: View {
             app.core.ride.platform?.setHighRateLocation(now[0])
         }
         .onChange(of: isMapHidden, initial: true) { model.isMapHidden = isMapHidden }
-        .onGeometryChange(for: Double.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { screenHeight = $0 }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
-        .onChange(of: model.meters, initial: true) { follow() }
+        .onGeometryChange(for: MapPage.self) { MapPage($0) } action: { page = $0 }
+        .onChange(of: model.meters, initial: true) { if !isTurning { follow() } }
+        .onChange(of: page) { if !isTurning { follow() } }
+        .onChange(of: swings) { follow() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
+            savesPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         .onChange(of: level) { follow(.smooth(duration: 0.5)) }
         .task(id: looksAround) { if looksAround { await waitForRider() } }
     }
@@ -201,11 +210,57 @@ struct RideView: View {
             journey: journey, geometry: model.geometry, vehicleMeters: model.meters, showsVehicle: !journey.scheduleOnly,
             camera: $camera, onCamera: model.cameraMoved
         )
-        .onChange(of: camera.positionedByUser) { _, moved in if moved, follows { looksAround = true } }
+        .onChange(of: camera.positionedByUser) { _, moved in
+            guard moved, !isTurning else { return }
+            isMoved = true
+            if follows { looksAround = true }
+        }
     }
 
     private var isFollowing: Bool { follows && !looksAround }
-    private var isMapHidden: Bool { level == .high && height != .compact }
+    private var isWide: Bool { height == .compact }
+    private var isMapHidden: Bool { level == .high && !isWide }
+    /// A map that swings is about four times as large as the page, which is more to draw.
+    private var swings: Bool { !isCalm && !savesPower }
+
+    /// Where the map is on the page. Its margins are always those of the lowest panel: when they change, the map is cut off
+    /// and jumps until they are at rest. And Apple's name stands right above the panel, not in the middle of the map.
+    private func place(on page: MapPage) -> MapPlace {
+        let edges = page.edges, size = page.size
+        let free = CGRect(
+            x: edges.leading + (isWide ? Self.sideRoom : 0), y: edges.top,
+            width: max(0, size.width - edges.leading - edges.trailing - (isWide ? Self.sideRoom : 0)),
+            height: max(0, size.height - edges.top - edges.bottom - (isWide ? 0 : Self.lowRoom))
+        )
+        // One that does not swing is as large as the page.
+        guard swings, let reach = page.reach(side: Self.sideRoom, low: Self.lowRoom) else {
+            return MapPlace(size: size, center: CGPoint(x: size.width / 2, y: size.height / 2), free: free)
+        }
+        // Always as large, and the spot always as far from its middle: the map looks the same then however the phone is held.
+        return MapPlace(
+            size: CGSize(width: reach.side * 2, height: reach.up + reach.down),
+            center: CGPoint(x: free.midX, y: free.midY + (reach.down - reach.up) / 2), free: free
+        )
+    }
+
+    /// The page is being turned, the map is not.
+    private func begin() { (margins, isTurning) = (place(on: page).margins, true) }
+
+    /// The page is at rest and the map comes round, also back to the vehicle when the rider has looked around.
+    private func swing() -> MapCamera? {
+        if follows { (looksAround, isMoved) = (false, false) }
+        return isMoved ? nil : follows ? chase : overview
+    }
+
+    /// The map is where it was to go. Its new margins have the same middle, so nothing moves.
+    private func swung(_ goal: MapCamera?) {
+        var now = Transaction()
+        now.disablesAnimations = true
+        withTransaction(now) {
+            (margins, isTurning) = (nil, false)
+            if let goal { camera = .camera(goal) }
+        }
+    }
 
     /// Until the map has been left alone for a while. When it has hardly moved, that was no look around at all.
     private func waitForRider() async {
@@ -217,7 +272,8 @@ struct RideView: View {
         }
         guard !Task.isCancelled else { return }
         looksAround = false
-        follow()
+        isMoved = false
+        if !isTurning { follow() }
     }
 
     private func isNear(_ start: MapCamera) -> Bool {
@@ -238,43 +294,97 @@ struct RideView: View {
                 FloatingButton(isFollowing ? "Teljes útvonal" : "Jármű követése", symbol: isFollowing ? "map" : "location.north.line.fill") {
                     follows = !isFollowing
                     looksAround = false
+                    isMoved = false
                     follow()
                 }
             }
         }
         .padding(.horizontal, 16)
         // On its side the phone has no status bar to keep clear of.
-        .padding(.top, height == .compact ? 16 : 4)
+        .padding(.top, isWide ? 16 : 4)
     }
 
     /// What the panel covers beyond the map's own margin.
-    private var covered: Double { level == .low || height == .compact ? 0 : Self.middleRoom - Self.lowRoom }
+    private var covered: Double { level == .low || isWide ? 0 : Self.middleRoom - Self.lowRoom }
 
     private func follow(_ animation: Animation = .linear(duration: 1)) {
         // Nothing of the map is to be seen then.
         guard !isMapHidden else { return }
-        guard follows, let geometry = model.geometry else {
-            if !camera.positionedByUser, let geometry = model.geometry {
-                withAnimation(isCalm ? nil : .default) { camera = geometry.overview(in: CGSize(width: room.width, height: room.height - Self.lowRoom), covered: covered) }
-            }
+        guard follows, model.geometry != nil else {
+            if !isMoved, let overview { withAnimation(isCalm ? nil : .default) { camera = .camera(overview) } }
             return
         }
-        guard !looksAround, let meters = model.meters else { return }
+        guard !looksAround, let chase else { return }
+        withAnimation(animation) { camera = .camera(chase) }
+    }
+
+    /// The whole trip.
+    private var overview: MapCamera? {
+        let place = place(on: page)
+        return model.geometry?.overview(in: place.free.size, covered: covered, of: place.size)
+    }
+
+    /// Behind the vehicle, looking where it goes.
+    private var chase: MapCamera? {
+        guard let geometry = model.geometry, let meters = model.meters else { return nil }
         let span = geometry.followSpanMeters(passedIndex: (model.metrics?.passedStopCount ?? 1) - 1) ?? 600
         // Stations are far apart; closer up a train is a dot in a field.
-        let distance = min(max(span * 2.6, 900), journey.route.type == .rail ? 20_000 : 6_000)
+        // Chosen for a map as high as a phone held upright. Another one shows as much in a point, and more or less of it.
+        let high = place(on: page).size.height, long = max(page.size.width, page.size.height)
+        let distance = min(max(span * 2.6, 900), journey.route.type == .rail ? 20_000 : 6_000) * (long > 0 ? high / long : 1)
         // With reduced motion the map lies flat and does not turn.
         let heading = isCalm ? 0 : geometry.line.bearing(at: meters), pitch = isCalm ? 0 : Self.pitch
         var center = CLLocationCoordinate2D(geometry.line.point(at: meters))
         // Looking a little behind puts the vehicle in the middle of what a higher panel leaves free.
-        if covered > 0, screenHeight > 0 {
+        if covered > 0, high > 0 {
             // The camera sees 30 degrees from top to bottom, and a tilted map is shorter.
-            let behind = covered / 2 * distance * 0.54 / screenHeight / cos(pitch * .pi / 180)
+            let behind = covered / 2 * distance * 0.54 / high / cos(pitch * .pi / 180)
             center = center.moved(meters: -behind, heading: heading)
         }
-        withAnimation(animation) {
-            camera = .camera(MapCamera(centerCoordinate: center, distance: distance, heading: heading, pitch: pitch))
-        }
+        return MapCamera(centerCoordinate: center, distance: distance, heading: heading, pitch: pitch)
+    }
+}
+
+/// The page the map is on, to the edges of the screen.
+private struct MapPage: Equatable {
+    var size = CGSize.zero
+    var edges = EdgeInsets()
+
+    init() {}
+    init(_ space: GeometryProxy) {
+        edges = space.safeAreaInsets
+        size = CGSize(width: space.size.width + edges.leading + edges.trailing, height: space.size.height + edges.top + edges.bottom)
+    }
+
+    /// How large the map has to be to swing round after the turned page. The same whichever way the phone is held.
+    @MainActor func reach(side: Double, low: Double) -> MapReach? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        // Beside the camera, and on a phone without a home button that is as much on every side it can be on.
+        let edge = Double(max(edges.top, edges.leading, edges.trailing)), isRound = edge > 24
+        let short = Double(min(size.width, size.height)), long = Double(max(size.width, size.height))
+        let key = [short, long, edge]
+        if let last = Self.last, last.key == key { return last.reach }
+        let page = MapReach.Point(short, long)
+        let upright = MapReach.Point(short / 2, (long - low + (isRound ? edge - 34 : 20)) / 2)
+        let lying = MapReach.Point((side + long) / 2, (short - (isRound ? 20 : 0)) / 2)
+        let reach = MapReach(page: page, upright: upright, lying: lying, panel: side, corner: isRound ? 40 : 0)
+        Self.last = (key, reach)
+        return reach
+    }
+
+    @MainActor private static var last: (key: [Double], reach: MapReach)?
+}
+
+private struct MapPlace {
+    let size: CGSize
+    /// On the page, which it may reach beyond.
+    let center: CGPoint
+    /// What of the page nothing covers.
+    let free: CGRect
+
+    var margins: EdgeInsets {
+        let left = center.x - size.width / 2, top = center.y - size.height / 2
+        return EdgeInsets(top: free.minY - top, leading: free.minX - left, bottom: top + size.height - free.maxY, trailing: left + size.width - free.maxX)
     }
 }
 

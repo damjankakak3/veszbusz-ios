@@ -497,7 +497,7 @@ struct GroupInviteScreen: View {
                     } header: {
                         Text("Név a közös úton").textCase(nil)
                     } footer: {
-                        Text("A többiek a nevet, a járatot és az érkezést látják. Bármikor ki lehet lépni.")
+                        Text("A többiek a nevet, a járatot, a megállókat az időkkel, és azt látják, hol tart az út. Bármikor ki lehet lépni.")
                     }
                     Section {
                         Button { Task { await join() } } label: {

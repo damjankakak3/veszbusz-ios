@@ -313,11 +313,40 @@ extension TimedTests {
             try await one.database.reorderPresets(["work", "home"])
             #expect(try await one.database.pendingPresets().isEmpty)
             await one.push()
+            // First the server's latest, then the new places. On a busy computer the clock is ahead of the second one.
+            await one.clock.advance(seconds: 6)
             #expect(await one.cloud.presetOrder == ["Iroda", "Haza"])
             #expect(try await one.database.presets().map(\.name) == ["Iroda", "Haza"])
             #expect(try await one.database.movedPresetIds().isEmpty)
             #expect(await two.engine.sync())
             #expect(try await two.database.presets().map(\.name) == ["Iroda", "Haza"])
+        }
+
+        /// Dragged later than the other phone's edit, which had no network until then.
+        @Test func movingARoutineDoesNotBeatAnEarlierEdit() async throws {
+            let one = try Phone(), two = try Phone(one.cloud)
+            let start = PresetStopRef(stopId: "a", name: "A", lat: 47.5, lon: 19)
+            let ride = PresetLeg(id: "l", boardStop: start, alightStop: start, allowedRoutes: [.init(shortName: "7E", routeId: "r")])
+            var work = CommutePreset(id: "work", name: "Munka", startStop: start, legs: [ride])
+            try await one.database.save(work)
+            try await one.database.save(CommutePreset(id: "home", name: "Haza", startStop: start, legs: [ride]))
+            try await one.database.reorderPresets(["home", "work"])
+            #expect(await one.engine.sync())
+            #expect(await two.engine.sync())
+
+            try await Task.sleep(for: .milliseconds(5))
+            work.name = "Iroda"
+            try await two.database.save(work)
+            try await Task.sleep(for: .milliseconds(5))
+            try await one.database.reorderPresets(["work", "home"])
+            await one.push()
+            #expect(await one.cloud.presetOrder == ["Munka", "Haza"])
+
+            #expect(await two.engine.sync())
+            #expect(await one.engine.sync())
+            #expect(await one.cloud.presetNames == ["Haza", "Iroda"])
+            #expect(try await one.database.presets().map(\.name).sorted() == ["Haza", "Iroda"])
+            #expect(try await two.database.presets().map(\.name).sorted() == ["Haza", "Iroda"])
         }
 
         /// The server does not take an edit of a row somebody else has changed meanwhile, and its answer took ours away.
@@ -501,6 +530,41 @@ extension TimedTests {
             #expect(await phone.cloud.favoriteIds.contains("mine") == keep)
             // Settled for good.
             #expect(await other.sync())
+        }
+
+        /// They were in the old account already, so nothing said that they still had to go into the new one.
+        @Test func keptRoutinesAndRidesGoIntoTheNewAccountToo() async throws {
+            let phone = try Phone(), cloud = Cloud()
+            let start = PresetStopRef(stopId: "a", name: "A", lat: 47.5, lon: 19)
+            let ride = PresetLeg(id: "l", boardStop: start, alightStop: start, allowedRoutes: [.init(shortName: "7E", routeId: "r")])
+            for id in ["work", "gone"] { try await phone.database.save(CommutePreset(id: id, name: id, startStop: start, legs: [ride])) }
+            for id in ["mine", "removed"] { try await phone.database.addFavorite(makeStop(id, 47.5, 19)) }
+            try await phone.database.addHistory(TripHistoryRow(type: "BOARDED", stopId: "S", stopName: "Kör", timestamp: 1, eventId: "e1"))
+            #expect(await phone.engine.sync())
+            try await phone.database.deletePreset("gone")
+            #expect(await phone.engine.sync())
+            try await phone.database.removeFavorite("removed")
+            #expect(try await phone.database.pendingPresets().isEmpty)
+            #expect(try await phone.database.pendingHistoryCount == 0)
+
+            let secrets = MemoryStore()
+            struct Saved: Encodable { var user: AccountUser; var refreshToken: String }
+            secrets.setValue("account", Saved(user: AccountUser(uid: "u2"), refreshToken: "r"))
+            let server = FakeServer { await cloud.handle($0) }
+            let other = SyncEngine(
+                database: phone.database, backend: BackendClient(config: testConfig, transport: server, tokens: SignedIn()),
+                account: Account(FirebaseAuth(config: testConfig.firebase, transport: server, secrets: secrets), isAvailable: true),
+                store: phone.store, clock: phone.clock.clock
+            )
+            await cloud.seed(favorite: "removed", name: "Övék")
+            #expect(!(await other.sync()))
+            #expect(try await other.settleOthersData(keep: true))
+            #expect(await cloud.presetIds == ["work"])
+            #expect(await cloud.rideCount == 1)
+            #expect(await other.sync())
+            #expect(await cloud.favoriteIds == ["mine", "removed"])
+            #expect(try await phone.database.pendingPresets().isEmpty)
+            #expect(try await phone.database.pendingHistoryCount == 0)
         }
 
         @Test func deletingTheAccountRemovesTheSignInToo() async throws {

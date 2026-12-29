@@ -454,6 +454,35 @@ extension TimedTests {
         #expect(try !f.state.alightingUnconfirmed)
     }
 
+    /// FUTÁR drives a bus it knows nothing of along the timetable, the real one is late: they are still on it, before their stop.
+    @Test func aMadeUpVehiclePastTheStopAsksNothing() async throws {
+        let f = try await Fixture(routine([fromB]))
+        let now = f.time.now
+        let far = (1...3).map { PresetStopRef(stopId: "far\($0)", name: "Far\($0)", lat: 47.56 + Double($0) / 100, lon: 19.1) }
+        f.rides.journeys["trip-b-leg"] = makeJourney(
+            "trip-b-leg", route: routeB, stops: ([kerbB, end] + far).enumerated().map { (stop($1), now.addingTimeInterval(Double($0) * 60)) }
+        )
+        try await f.begin()
+        let time = f.time
+        f.rides.vehicles["trip-b-leg"] = TrackedVehicle(
+            vehicleId: "bus", tripId: "trip-b-leg", routeId: "route-b", lat: kerbB.lat, lon: kerbB.lon, lastUpdate: time.now
+        )
+        await f.session.confirmBoarded("trip-b-leg")
+        f.platform.fix = nil
+        f.rides.onRefresh = { journey in
+            var copy = journey
+            for index in copy.stops.indices { copy.stops[index].predictedArrival = copy.stops[index].scheduledArrival }
+            copy.currentStopIndex = 2
+            copy.vehicle.lat = far[0].lat
+            copy.vehicle.lastUpdate = time.now
+            return copy
+        }
+        await f.time.advance(seconds: 60)
+        #expect(try !f.riding.overshot)
+        #expect(try !f.state.alightingUnconfirmed)
+        #expect(!f.platform.alerts.contains(.missedStop))
+    }
+
     @Test func stillAboardAfterAMissedStopLooksOn() async throws {
         let f = try await pastTheStop()
         f.session.keepLookingAfterOvershoot()

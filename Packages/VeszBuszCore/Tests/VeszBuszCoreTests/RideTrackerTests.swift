@@ -157,6 +157,85 @@ extension TimedTests {
         tracker.stop()
     }
 
+    /// Two stops a street corner apart: as the crow flies the second is near before the first is reached.
+    @Test(arguments: [true, false]) func theLastWordWaitsForTheStopInBetween(online: Bool) async throws {
+        let tracker = try tracker()
+        var ride = journey()
+        ride.stops[2].stop.lat = 47.5257
+        tracker.start(ride)
+        tracker.setDestination(3)
+        func phone(at lat: Double) {
+            tracker.note(Fix(lat: lat, lon: 19, accuracyMeters: 10, timeMs: time.nowMs, speedMps: 8))
+        }
+        if online { vehicleReaches(1) } else { rides.onRefresh = { _ in throw URLError(.notConnectedToInternet) } }
+        await time.advance(seconds: 20)
+        phone(at: 47.5235)
+        #expect(platform.alerts.count == 1)
+        await time.advance(seconds: 61)
+        // 220 m to go, with S2 between.
+        phone(at: 47.5250)
+        phone(at: 47.5257)
+        #expect(platform.alerts.count == 1)
+        phone(at: 47.5262)
+        #expect(platform.alerts.last == .getOff(route: "7", destination: "S3"))
+        #expect(platform.alerts.count == 2)
+        tracker.stop()
+    }
+
+    /// Every stop of a winding line with short and long gaps, the phone alone. Where "the next one" was said, in meters after the stop before.
+    static func lastWords(stops: [JourneyStop], shape: String?) throws -> [(index: Int, gap: Double, after: Double?)] {
+        let route = try #require(RouteGeometry.build(stops: stops, shape: Polyline.decode(shape)))
+        return try (2..<stops.count).map { index in
+            nonisolated(unsafe) var now = Date(epoch: 1_790_000_000)
+            let platform = FakePlatform(), rides = FakeRides(), from = max(0, index - 4), meters = route.stopMeters
+            let clock = TrackerClock(now: { now }, sleep: { _ in try await Task.sleep(for: .seconds(1_000)) })
+            var ride = makeJourney("trip", route: TransitRoute(id: "R", shortName: "7"), stops: stops.map { ($0.stop, now) }, current: from)
+            for call in stops.indices { ride.stops[call].scheduledArrival = now.addingTimeInterval((meters[call] - meters[from]) / 6) }
+            ride.encodedPolyline = shape
+            let tracker = RideTracker(rides: rides, database: try Database(path: ":memory:"), platform: platform, clock: clock)
+            tracker.start(ride)
+            tracker.setDestination(index)
+            defer { tracker.stop() }
+            var said: Double?
+            for place in stride(from: meters[from], to: meters[index], by: 6) {
+                now += 1
+                let point = route.line.point(at: place)
+                tracker.note(Fix(lat: point.lat, lon: point.lon, accuracyMeters: 10, timeMs: now.epochMs, speedMps: 6))
+                if said == nil, platform.alerts.contains(where: { if case .getOff = $0 { true } else { false } }) { said = place - meters[index - 1] }
+            }
+            return (index, meters[index] - meters[index - 1], said)
+        }
+    }
+
+    @Test func theNextStopIsNeverSaidBeforeTheOneInBetween() throws {
+        // Streets of a town: every few stops a corner, now and then a turning loop.
+        var place = (x: 0.0, y: 0.0), heading = 0.0
+        let stops = (0..<40).map { index in
+            let gap = [120.0, 180, 260, 400, 150, 220, 700][index % 7]
+            heading += [0.0, 90, 0, -90, 20, 90, -60, 180][index % 8]
+            place = (place.x + gap * sin(heading.radians), place.y + gap * cos(heading.radians))
+            return JourneyStop(
+                stop: makeStop("S\(index)", 47.5 + place.y / 111_195, 19 + place.x / 75_100), sequence: index, scheduledArrival: Date(epoch: 0)
+            )
+        }
+        let words = try Self.lastWords(stops: stops, shape: nil)
+        #expect(words.filter { $0.after.map { $0 < 0 } ?? false }.map(\.index) == [])
+        #expect(words.count { $0.after != nil } > 30)
+    }
+
+    /// Underground only the clock counts the stops, and it may be one ahead.
+    @Test func theClockAloneNeverSaysWhichStopIsNext() async throws {
+        let tracker = try tracker()
+        let ride = journey().settingDestination(3)
+        let timetable = try #require(TripTimetable.create(stops: ride.stops, shape: nil))
+        tracker.startSchedule(ride, estimator: ScheduleRideEstimator(timetable: timetable, boardIndex: 0, alightIndex: 3, initialDelaySeconds: 0), inRoutine: false)
+        await time.advance(seconds: 350)
+        #expect(platform.alerts == [
+            .approaching(route: "7", stopsRemaining: 2, destination: "S3"), .approaching(route: "7", stopsRemaining: nil, destination: "S3"),
+        ])
+        tracker.stop()
+    }
+
     // MARK: Word left with the phone
 
     /// The app may be gone or without a network when the stop comes.
@@ -203,6 +282,28 @@ extension TimedTests {
         vehicleReaches(2)
         await time.advance(seconds: 80)
         #expect(platform.alerts == [.getOff(route: "7", destination: "S3")])
+        tracker.stop()
+    }
+
+    /// Nobody else can say it: the vehicle is silent and the phone does not know where it is.
+    @Test func aPlanThatIsDueIsNotPutOff() async throws {
+        let tracker = try tracker()
+        let start = time.now
+        tracker.start(journey())
+        tracker.setDestination(3)
+        rides.onRefresh = { journey in
+            var copy = journey
+            copy.vehicle.stale = true
+            return copy
+        }
+        for _ in 0..<12 {
+            await time.advance(seconds: 19)
+            #expect(platform.planned?.at == start.addingTimeInterval(240))
+        }
+        // It is said by now, and stays said.
+        await time.advance(seconds: 60)
+        #expect(platform.planned?.at == start.addingTimeInterval(240))
+        #expect(platform.alerts.isEmpty)
         tracker.stop()
     }
 
@@ -480,6 +581,21 @@ extension TimedTests {
         tracker.stop()
     }
 
+    /// Past the stop in a dead spot, and on to the end of the line.
+    @Test func whoRidesToTheTerminusDidNotGetOffBefore() async throws {
+        let tracker = try tracker()
+        tracker.start(journey())
+        tracker.setDestination(1)
+        vehicleReaches(2)
+        await time.advance(seconds: 30)
+        #expect(platform.alerts == [.missedStop])
+        vehicleReaches(3)
+        await time.advance(seconds: 40)
+        #expect(tracker.arrived?.currentStopIndex == 3)
+        #expect(tracker.arrived?.destinationStop?.stop.name == "S3")
+        tracker.stop()
+    }
+
     @Test func givesUpAfterSixFailuresInTheForegroundOnly() async throws {
         let tracker = try tracker()
         rides.onRefresh = { _ in throw APIError.rejected("A járathoz nem érkezett adat.") }
@@ -500,13 +616,44 @@ extension TimedTests {
         tracker.start(journey())
         tracker.setDestination(3)
         vehicleReaches(1)
+        // They were on it.
+        let bus = try #require(tracker.journey?.stops[1].stop)
+        tracker.note(Fix(lat: bus.lat, lon: bus.lon, accuracyMeters: 10, timeMs: time.nowMs))
+        await time.advance(seconds: 10)
         tracker.enteredBackground()
         await time.advance(seconds: 240)
         platform.fix = Fix(lat: 47.6, lon: 19.3, accuracyMeters: 10, timeMs: time.nowMs)
         tracker.enteredForeground()
         await tracker.refreshNow()
         #expect(!tracker.isActive)
+        // Never without a word: the rider would find nothing at all in the app.
+        #expect(tracker.error != nil)
+    }
+
+    /// Whoever looks after a bus from home is as far from it as before: opening the app from the notification must find the ride.
+    @Test func aRideFollowedFromAfarGoesOn() async throws {
+        let tracker = try tracker()
+        func home() -> Fix { Fix(lat: 47.6, lon: 19.3, accuracyMeters: 10, timeMs: time.nowMs) }
+        tracker.start(journey())
+        tracker.setDestination(3)
+        tracker.note(home())
+        vehicleReaches(0)
+        tracker.enteredBackground()
+        await time.advance(seconds: 240)
+        platform.fix = home()
+        tracker.note(home())
+        tracker.enteredForeground()
+        await tracker.refreshNow()
+        #expect(tracker.isActive)
         #expect(tracker.error == nil)
+        await time.advance(seconds: 30)
+        #expect(tracker.isActive)
+        // And it ends like any other.
+        vehicleReaches(3)
+        platform.fix = home()
+        await time.advance(seconds: 40)
+        #expect(tracker.arrived != nil)
+        #expect(!platform.alerts.contains(.missedStop))
     }
 
     /// Underground nobody knows where the phone is: the warning still has to come.
@@ -675,6 +822,37 @@ extension TimedTests {
         phone(at: 2.8)
         await time.advance(seconds: 20)
         #expect(platform.alerts.count == 1)
+        tracker.stop()
+    }
+
+    /// Where they change there is no network, or the bus went silent a while ago. The next ride can only be looked for once this one is over.
+    @Test(arguments: [true, false]) func withoutFreshWordThePhoneNoticesTheArrival(online: Bool) async throws {
+        let tracker = try tracker()
+        tracker.start(journey())
+        tracker.setDestination(2)
+        await time.advance(seconds: 100)
+        let last = time.now
+        if online {
+            rides.onRefresh = { journey in
+                var copy = journey
+                copy.vehicle.lastUpdate = last
+                return copy
+            }
+        } else { rides.onRefresh = { _ in throw URLError(.notConnectedToInternet) } }
+        func phone(at stop: Double) {
+            tracker.note(Fix(lat: 47.5 + stop * 0.009, lon: 19, accuracyMeters: 10, timeMs: time.nowMs, speedMps: 0))
+        }
+        await time.advance(seconds: 70)
+        phone(at: 1.8)
+        await time.advance(seconds: 20)
+        #expect(tracker.arrived == nil)
+        for _ in 0..<4 where tracker.arrived == nil {
+            phone(at: 2)
+            await time.advance(seconds: 10)
+        }
+        #expect(tracker.arrived?.currentStopIndex == 2)
+        #expect(tracker.arrived?.destinationStopIndex == 2)
+        #expect(!platform.alerts.contains(.missedStop))
         tracker.stop()
     }
 

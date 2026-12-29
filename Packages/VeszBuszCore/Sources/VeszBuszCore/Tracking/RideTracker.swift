@@ -64,6 +64,8 @@ public final class RideTracker {
     @ObservationIgnored private var backgroundedMs: Int?
     @ObservationIgnored private var needsValidation = false
     @ObservationIgnored private var lastRelevantMs = 0
+    /// The phone has been seen at the vehicle. Whoever follows it from afar has nothing to get off from.
+    @ObservationIgnored private var wasAboard = false
     /// Where the phone was in the last two minutes.
     @ObservationIgnored private var trace: [Fix] = []
 
@@ -89,6 +91,10 @@ public final class RideTracker {
     /// The phone stands at the stop.
     private static let atStopMeters = 80.0
     private static let goneSeconds = 180.0
+    /// Older word of the vehicle is good for a warning, but at the stop the phone knows better.
+    private static let freshWordSeconds = 60
+    /// So much closer to the stretch after a stop than to the one before it, the phone is past that stop.
+    private static let pastStopMeters = 25.0
     public static let liveCheckMs = 60_000
     public static let liveMeters = 500.0
     /// Nobody walks this far in this time: they are still on board.
@@ -153,13 +159,14 @@ public final class RideTracker {
     private func begin(_ journey: OnboardJourney, inRoutine: Bool) {
         // The same ride going on with live data has been warned about already.
         let goesOn = self.journey?.tripId == journey.tripId && self.journey?.destinationStopIndex == journey.destinationStopIndex
-        let warned = goesOn ? warnedMs : nil, last = goesOn && warnedLast
+        let warned = goesOn ? warnedMs : nil, last = goesOn && warnedLast, aboard = goesOn && wasAboard
         storeDistance()
         reset()
         self.inRoutine = inRoutine
         self.journey = journey
         warnedMs = warned
         warnedLast = last
+        wasAboard = aboard
         if warned == nil { platform?.withdrawStopAlerts() }
         noteVehicle(journey)
         startedAt = clock.now()
@@ -268,6 +275,7 @@ public final class RideTracker {
         steadyPolls = 0
         backgroundedMs = nil
         needsValidation = false
+        wasAboard = false
     }
 
     private func expire(_ message: String? = nil) {
@@ -328,6 +336,8 @@ public final class RideTracker {
             guard isCurrent(session) else { return }
             show(stale: true)
             warnByPhone()
+            if await confirmArrival(session) { return }
+            guard isCurrent(session) else { return }
             // A tunnel or a server in trouble says nothing about the ride, and requests fail
             // routinely in the background. Only an answer that knows nothing of the trip counts.
             guard platform?.isInForeground ?? true, !Self.isOutage(error) else { return }
@@ -345,6 +355,7 @@ public final class RideTracker {
 
     /// Takes over fresh data without losing a destination picked meanwhile.
     private func apply(_ fresh: OnboardJourney) {
+        isStale = false
         noteVehicle(fresh)
         guard let latest = journey else { return }
         var destination = latest.destinationStopIndex
@@ -362,6 +373,7 @@ public final class RideTracker {
 
     /// What a refresh leads to: arrival, warnings, the lock screen.
     private func settle(_ session: Int) async {
+        noteAboard()
         if await confirmArrival(session) { return }
         guard isCurrent(session) else { return }
         if await gotOffUnnoticed(session) { return }
@@ -408,8 +420,8 @@ public final class RideTracker {
                 lastPollMs = clock.nowMs
                 guard isCurrent(session) else { return }
                 // Old data after a long time in the background: is the rider still aboard?
-                if fresh.vehicle.stale, needsValidation, await relevance(asking: true) == .irrelevant {
-                    if isCurrent(session) { expire() }
+                if fresh.vehicle.stale, needsValidation, await hasLeft() {
+                    if isCurrent(session) { expire(Self.leftMessage) }
                     return
                 }
                 guard isCurrent(session) else { return }
@@ -419,7 +431,9 @@ public final class RideTracker {
                 guard isCurrent(session) else { return }
                 show(stale: true)
                 warnByPhone()
-                if needsValidation, await relevance(asking: true) == .irrelevant, isCurrent(session) { expire() }
+                if await confirmArrival(session) { return }
+                guard isCurrent(session) else { return }
+                if needsValidation, await hasLeft(), isCurrent(session) { expire(Self.leftMessage) }
             }
         }
     }
@@ -493,19 +507,19 @@ public final class RideTracker {
             return false
         }
         if needsValidation {
-            let decision = await relevance(asking: true)
+            let hasLeft = await hasLeft()
             guard isCurrent(session), journey == candidate else { return true }
             // Underground nobody can tell. The vehicle is there either way.
-            if decision == .irrelevant {
-                expire()
+            if hasLeft {
+                expire(Self.leftMessage)
                 return true
             }
         }
         arrivalHits += 1
         guard arrivalHits >= Self.arrivalConfirmations else { return false }
         var there = candidate
-        // A vehicle that cannot be believed may be reported further on.
-        if let destination = there.destinationStopIndex { there.currentStopIndex = min(there.currentStopIndex, destination) }
+        // A vehicle that cannot be believed may be reported further on. One that can has taken them along to the terminus.
+        if isPhoneThere(candidate) || !trusts(candidate), let destination = there.destinationStopIndex { there.currentStopIndex = min(there.currentStopIndex, destination) }
         arrive(there)
         return true
     }
@@ -548,15 +562,20 @@ public final class RideTracker {
     private func isThere(_ journey: OnboardJourney) -> Bool {
         let goal = journey.goalIndex, last = journey.stops.lastIndex
         let due = max(journey.stops[last].effectiveArrival, lastLiveEnd ?? .distantPast)
-        if trusts(journey) {
-            if journey.currentStopIndex == goal { return true }
-        } else if let destination = journey.destinationStop, isPhoneNear(destination, of: journey, within: Self.atStopMeters) {
-            // Without word from the vehicle the phone tells.
-            return true
-        }
+        if trusts(journey) && journey.currentStopIndex == goal || isPhoneThere(journey) { return true }
         // At the terminus the feed often drops the vehicle before it arrives there.
         return goal == last && journey.vehicle.stale && journey.currentStopIndex >= last - 1
             && clock.now().timeIntervalSince(due) > Self.goneSeconds
+    }
+
+    private func hasFreshWord(_ journey: OnboardJourney) -> Bool {
+        !isStale && trusts(journey) && journey.vehicle.hasFreshPosition(now: clock.now(), maxAgeSeconds: Self.freshWordSeconds)
+    }
+
+    /// Without fresh word from the vehicle the phone tells that this is the stop.
+    private func isPhoneThere(_ journey: OnboardJourney) -> Bool {
+        guard !hasFreshWord(journey), let destination = journey.destinationStop else { return false }
+        return isPhoneNear(destination, of: journey, within: Self.atStopMeters)
     }
 
     // MARK: Is the rider still aboard?
@@ -578,9 +597,31 @@ public final class RideTracker {
     private func dropIfElsewhere(_ session: Int, asking: Bool) async -> Bool {
         let decision = await relevance(asking: asking)
         guard isCurrent(session) else { return true }
-        if decision == .irrelevant { expire() }
-        if decision == .relevant { markRelevant() }
-        return decision == .irrelevant
+        switch decision {
+        case .relevant: markRelevant()
+        case .irrelevant:
+            if wasAboard {
+                expire(Self.leftMessage)
+                return true
+            }
+            // As far from it as ever.
+            needsValidation = false
+        case .unknown: break
+        }
+        return false
+    }
+
+    /// They were on it, and now they are far from all of it.
+    private func hasLeft() async -> Bool { await relevance(asking: true) == .irrelevant && wasAboard }
+
+    /// Never without a word: whoever opens the app for the ride would find nothing.
+    private static let leftMessage = "A követés leállt, mert a telefon már messze van a járattól."
+
+    private func noteAboard() {
+        guard !wasAboard, let vehicle = journey?.vehicle, let fix = latestFix, clock.nowMs - fix.timeMs <= 30_000,
+              (fix.accuracyMeters ?? .infinity) <= TrackingRelevance.maxAccuracyMeters, vehicle.hasValidLocation,
+              vehicle.hasFreshPosition(now: clock.now(), maxAgeSeconds: TrackingRelevance.maxVehicleAgeSeconds) else { return }
+        wasAboard = vehicle.distance(fromLat: fix.lat, lon: fix.lon) <= TrackingRelevance.nearVehicleMeters
     }
 
     /// `asking` turns the location on for a moment when the last position is old.
@@ -653,7 +694,9 @@ public final class RideTracker {
         let now = clock.now(), arrival = destination.effectiveArrival
         // So late it has been left there before.
         guard arrival.timeIntervalSince(now) > 40 else { return }
-        let time = max(arrival.addingTimeInterval(-Self.plannedSeconds), now.addingTimeInterval(30))
+        // Once it is due it stays where it is, or every look would put it off until the stop is there.
+        let soonest = min(planned ?? .distantFuture, now.addingTimeInterval(30))
+        let time = max(arrival.addingTimeInterval(-Self.plannedSeconds), soonest)
         guard planned.map({ abs($0.timeIntervalSince(time)) >= 10 }) ?? true else { return }
         planned = time
         platform?.planAlert(.approaching(route: journey.route.shortName, stopsRemaining: nil, destination: destination.stop.name), at: time)
@@ -724,13 +767,33 @@ public final class RideTracker {
               let journey, let destination = journey.destinationStop else { return }
         let stop = destination.stop, vehicle = journey.vehicle, knows = canWarn
         guard journey.stopsRemaining > 0 || !knows else { return }
-        let isNext = knows && journey.stopsRemaining == 1
-            && (destination.effectiveArrival.timeIntervalSince(clock.now()) <= Self.lastWarnSeconds
-                || (vehicle.hasValidLocation && vehicle.distance(fromLat: stop.lat, lon: stop.lon) <= Self.lastWarnMeters))
+        let isSoon = destination.effectiveArrival.timeIntervalSince(clock.now()) <= Self.lastWarnSeconds
+        let isNext = knows && !journey.scheduleOnly && journey.stopsRemaining == 1
+            && (isSoon || (vehicle.hasValidLocation && vehicle.distance(fromLat: stop.lat, lon: stop.lon) <= Self.lastWarnMeters))
         // The feed is some way behind the phone, so there may be one stop more by its count.
-        guard isNext || ((!knows || isStale || journey.stopsRemaining <= 2) && isPhoneNear(destination, of: journey, within: Self.lastWarnMeters)) else { return }
-        warnedLast = true
-        platform?.alert(.getOff(route: journey.route.shortName, destination: stop.name))
+        let mayBeNext = !knows || isStale || journey.scheduleOnly || journey.stopsRemaining <= 2
+        if isNext || (mayBeNext && isPhoneNear(destination, of: journey, within: Self.lastWarnMeters) && isPhoneOnLastStretch(journey)) {
+            warnedLast = true
+            platform?.alert(.getOff(route: journey.route.shortName, destination: stop.name))
+        } else if journey.scheduleOnly, journey.stopsRemaining == 1, isSoon, !knowsPlace {
+            // Underground the clock alone counts the stops. Half a minute late, and "the next one" would be one too early.
+            warnedLast = true
+            platform?.alert(.approaching(route: journey.route.shortName, stopsRemaining: nil, destination: stop.name))
+        }
+    }
+
+    private var knowsPlace: Bool {
+        latestFix.map { clock.nowMs - $0.timeMs <= 30_000 && ($0.accuracyMeters ?? .infinity) <= 150 } ?? false
+    }
+
+    /// Past the stop before the destination, as the line runs. As the crow flies there may be another stop in between.
+    private func isPhoneOnLastStretch(_ journey: OnboardJourney) -> Bool {
+        guard let fix = latestFix, let index = journey.destinationStopIndex, index > 0,
+              let route = RouteGeometry.build(stops: journey.stops, shape: Polyline.decode(journey.encodedPolyline)) else { return false }
+        let place = GeoPt(lat: fix.lat, lon: fix.lon), meters = route.stopMeters
+        let before = route.line.offset(of: place, from: meters[max(0, index - 2)], to: meters[index - 1])
+        let after = route.line.offset(of: place, from: meters[index - 1], to: meters[index])
+        return before - after >= max(Self.pastStopMeters, (fix.accuracyMeters ?? 0) / 2)
     }
 
     private func isPhoneNear(_ destination: JourneyStop, of journey: OnboardJourney, within meters: Double) -> Bool {

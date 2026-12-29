@@ -195,12 +195,17 @@ extension RouteGeometry {
     /// The whole trip in view.
     var overview: MapCameraPosition { .showing(line.points) }
 
-    /// The whole trip above something that covers the lowest `covered` points of a map of this size.
-    func overview(in size: CGSize, covered: Double) -> MapCameraPosition {
+    /// The whole trip in what is free of a map of this size, above something that covers the lowest `covered` points of that.
+    /// Not left to the map: it would fit the trip in anew whenever its margins change, also in the middle of a turn.
+    func overview(in free: CGSize, covered: Double, of map: CGSize) -> MapCamera? {
+        guard free.width > 0, free.height > covered else { return nil }
         var rect = MKMapRect.around(line.points)
-        let scale = min(size.width / rect.width, (size.height - covered) / rect.height)
-        if covered > 0, scale > 0 { rect.size.height += covered / scale }
-        return .rect(rect)
+        let points = min(free.width / rect.width, (free.height - covered) / rect.height)
+        rect.size.height += covered / points
+        let center = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
+        // A camera sees 30 degrees from top to bottom, 0.536 of its distance, and takes a wide map for one of 16 to 9.
+        let distance = MKMetersPerMapPointAtLatitude(center.latitude) / points * max(map.height, map.width * 9 / 16) / 0.536
+        return MapCamera(centerCoordinate: center, distance: distance, heading: 0, pitch: 0)
     }
 }
 

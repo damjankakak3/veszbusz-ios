@@ -59,6 +59,13 @@ public final class MeasuredLine: Sendable {
         return best
     }
 
+    /// How far `p` is from the stretch between two places on the line.
+    func offset(of p: GeoPt, from: Double, to: Double) -> Double {
+        let first = segment(at: from), last = max(first, segment(at: to))
+        let between = first < last ? Array(points[(first + 1)...last]) : []
+        return MeasuredLine(points: [point(at: from)] + between + [point(at: to)]).project(p).offsetMeters
+    }
+
     private func locate(_ meters: Double) -> (segment: Int, t: Double) {
         let m = meters.clamped(to: 0...lengthMeters)
         // Binary search: the map asks this several times per frame.

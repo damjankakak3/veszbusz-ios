@@ -478,8 +478,17 @@ public actor Database {
         get throws { try connection.run("SELECT serverTime FROM favorite_sync_state WHERE id = 1").first?.int("serverTime") }
     }
 
-    /// The next sync is a first one: it does not replace the server's list.
-    public func forgetFavoritesCursor() throws { try connection.run("DELETE FROM favorite_sync_state") }
+    /// Everything here belongs to another account from now on, which has not seen any of it: it goes up like something new.
+    /// What was deleted under the old one is none of its business.
+    public func moveToNewAccount() throws {
+        try write(.favorites, .presets, .history) { db in
+            for change in [
+                "DELETE FROM favorite_sync_state", "DELETE FROM favorite_stops WHERE pendingRemoval = 1",
+                "DELETE FROM commute_presets WHERE deletedAt IS NOT NULL", "UPDATE commute_presets SET pendingSync = 1",
+                "UPDATE trip_history SET needsSync = 1",
+            ] { try db.run(change) }
+        }
+    }
 
     /// Takes the server's merged list over, except for rows changed here since
     /// `sent` was read. Where the server kept somebody else's newer change, ours is laid over it to be sent once more.
@@ -581,15 +590,15 @@ public actor Database {
         }
     }
 
+    /// A new place is no newer version: with the time of now it would win over an edit another phone has not sent yet.
     public func reorderPresets(_ ids: [String]) throws {
-        let stamps = try ids.map(nextStamp)
         try write(.presets) { db in
             for (index, id) in ids.enumerated() {
                 try db.run(
                     """
-                    UPDATE commute_presets SET sortOrder = ?, updatedAt = CASE pendingSync WHEN 1 THEN ? ELSE updatedAt END,
+                    UPDATE commute_presets SET sortOrder = ?, updatedAt = CASE pendingSync WHEN 1 THEN updatedAt + 1 ELSE updatedAt END,
                     pendingSync = CASE pendingSync WHEN 1 THEN 1 ELSE 2 END WHERE id = ? AND sortOrder != ?
-                    """, [index, stamps[index], id, index]
+                    """, [index, id, index]
                 )
             }
         }
@@ -601,11 +610,8 @@ public actor Database {
 
     /// The server's latest version of these is here now, so they can go up in their new places.
     public func sendMoved(_ ids: [String]) throws {
-        let stamps = try ids.map(nextStamp)
         try write(.presets) { db in
-            for (id, stamp) in zip(ids, stamps) {
-                try db.run("UPDATE commute_presets SET pendingSync = 1, updatedAt = ? WHERE id = ? AND pendingSync = 2", [stamp, id])
-            }
+            for id in ids { try db.run("UPDATE commute_presets SET pendingSync = 1, updatedAt = updatedAt + 1 WHERE id = ? AND pendingSync = 2", [id]) }
         }
     }
 

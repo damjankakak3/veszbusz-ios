@@ -110,7 +110,8 @@ final class TourTests: XCTestCase {
         field.typeText("Blaha")
         sleep(4)
         shoot("search")
-        guard tap(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Blaha Lujza tér M' AND label CONTAINS 'felé'")).firstMatch) else { return }
+        // The tram 6 goes all night, so there is always something to open.
+        guard tap(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Blaha Lujza tér M' AND label CONTAINS 'Móricz Zsigmond körtér'")).firstMatch) else { return }
         sleep(4)
         shoot("stop")
         if app.navigationBars.buttons["Kedvencekhez adás"].exists { app.navigationBars.buttons["Kedvencekhez adás"].tap() }
@@ -725,6 +726,65 @@ final class TourTests: XCTestCase {
         }
     }
 
+    /// Follows a ride with notifications allowed. Both tests need `simctl push` with the category "approaching" every few seconds.
+    private func followWithNotifications() -> XCUIElement {
+        let ride = app.buttons["Követés összecsukása"], question = app.alerts["Folytatod a követést?"]
+        // Started from a notification the app has no arguments, so the welcome has to be over for good.
+        app.launchArguments = []
+        app.launch()
+        if app.buttons["Kihagyás"].waitForExistence(timeout: 5) { app.buttons["Kihagyás"].tap() }
+        sleep(1)
+        app.terminate()
+        app.launchEnvironment["SCREEN"] = "riding"
+        app.launch()
+        XCTAssert(ride.waitForExistence(timeout: 40), "no ride")
+        sleep(3)
+        // Going on with a ride is what makes the app ask whether it may send notifications.
+        app.terminate()
+        app.launchEnvironment["SCREEN"] = nil
+        app.launch()
+        XCTAssert(question.waitForExistence(timeout: 15), "not asked")
+        question.buttons["Folytatás"].tap()
+        allow()
+        XCTAssert(ride.waitForExistence(timeout: 40), "not gone on with")
+        sleep(3)
+        return ride
+    }
+
+    private func tapRideBanner(_ name: String) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Mindjárt leszállsz'")).firstMatch
+        guard banner.waitForExistence(timeout: 25) else { return XCTFail("no banner") }
+        shoot("\(name)-banner")
+        banner.tap()
+    }
+
+    /// The word about getting off leads back to the ride, from far away and after minutes in the background.
+    func testRideFromAfar() {
+        let ride = followWithNotifications()
+        XCUIDevice.shared.press(.home)
+        // The phone is asked where it is only after three minutes.
+        sleep(190)
+        tapRideBanner("afar")
+        XCTAssert(ride.waitForExistence(timeout: 10), "the ride is gone")
+        sleep(12)
+        shoot("afar")
+        XCTAssert(ride.exists, "the ride was dropped")
+    }
+
+    /// And when iOS has ended the app meanwhile, without a question.
+    func testRideCutOff() {
+        let ride = followWithNotifications()
+        app.terminate()
+        tapRideBanner("cutoff")
+        sleep(1)
+        shoot("cutoff-loading")
+        XCTAssert(ride.waitForExistence(timeout: 40), "not gone on with")
+        XCTAssertFalse(app.alerts["Folytatod a követést?"].exists, "asked")
+        sleep(4)
+        shoot("cutoff")
+    }
+
     /// A ride that was cut off is offered again, and a page that opens with the app is not lost over it.
     func testResume() {
         func open(_ screen: String) {
@@ -967,11 +1027,13 @@ final class TourTests: XCTestCase {
         if tapIf(row("Melyik járat"), "detect") {
             sleep(1)
             shoot("qa-detect-1")
-            app.tap()
-            sleep(8)
+            sleep(4)
+            allow()
+            sleep(4)
             shoot("qa-detect-2")
             sleep(20)
             shoot("qa-detect-3")
+            allow()
             if app.buttons["Bezárás"].exists { app.buttons["Bezárás"].firstMatch.tap() }
         }
         sleep(2)
@@ -1076,6 +1138,58 @@ final class TourTests: XCTestCase {
             sleep(3)
             shoot("qa-mini-home")
         }
+    }
+
+    /// Turning the phone on the ride page, also while the map is not where it usually is. For looking at: record the screen.
+    func testMapTurn() {
+        app.launchEnvironment["SCREEN"] = "riding"
+        app.launch()
+        guard app.buttons["Követés összecsukása"].waitForExistence(timeout: 30) else { return XCTFail("no ride") }
+        sleep(6)
+        func turn(_ name: String, _ way: UIDeviceOrientation, _ rest: UInt32 = 3) {
+            print("MARK \(name) \(Date().timeIntervalSince1970)")
+            XCUIDevice.shared.orientation = way
+            sleep(rest)
+            shoot("turn-\(name)")
+            // MapKit makes its own name grow on a map that lies askew.
+            let label = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Jogi'")).firstMatch
+            if label.exists { XCTAssertLessThan(min(label.frame.height, label.frame.width), 45, "\(name): \(label.frame)") }
+        }
+        turn("follow", .landscapeLeft)
+        turn("follow-back", .portrait)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.35)))
+        sleep(1)
+        XCTAssert(app.buttons["Jármű követése"].exists, "looks around")
+        // That is the moment to come back to the vehicle, without waiting any longer.
+        turn("moved", .landscapeRight)
+        XCTAssert(app.buttons["Teljes útvonal"].exists, "follows again")
+        turn("moved-back", .portrait)
+        app.buttons["Teljes útvonal"].tap()
+        sleep(3)
+        turn("overview", .landscapeLeft)
+        turn("overview-back", .portrait)
+        // Of the whole trip the rider looks at a part, and wants to see just that from the side too.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.2)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.3)))
+        sleep(1)
+        turn("part", .landscapeLeft)
+        turn("part-back", .portrait)
+        app.buttons["Jármű követése"].tap()
+        sleep(3)
+        // Turned back before the map has come round.
+        print("MARK quick \(Date().timeIntervalSince1970)")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        usleep(700_000)
+        turn("quick-back", .portrait)
+        // Turned right over before that.
+        print("MARK over \(Date().timeIntervalSince1970)")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        usleep(900_000)
+        turn("over-now", .landscapeRight, 4)
+        turn("over-back", .portrait)
+        app.swipeUp()
+        sleep(2)
+        turn("high", .landscapeLeft)
+        turn("high-back", .portrait)
     }
 
     func testQALandscape() {

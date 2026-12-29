@@ -19,24 +19,24 @@ private func snapshot(legs: [ShareLeg], final: ShareFinal?) -> ShareSnapshot {
 @Suite struct ShareHandoffsTests {
     @Test func usesTheRideOnNowAndTheTripSFinalStop() {
         let s = snapshot(
-            legs: [leg(m2, "done", "Örs vezér tere", "2026-10-09T18:10:00Z"), leg(h8, "current", "Mátyásföld alsó", "2026-10-09T18:25:00Z")],
-            final: ShareFinal(stopName: "Mátyásföld alsó", eta: "2026-10-09T18:26:00Z", delaySec: 60)
+            legs: [leg(m2, "done", "Örs vezér tere", "2026-10-09T18:10:00Z"), leg(h8, "current", "Rózsa utca", "2026-10-09T18:25:00Z")],
+            final: ShareFinal(stopName: "Rózsa utca", eta: "2026-10-09T18:26:00Z", delaySec: 60)
         )
         let handoff = ShareHandoff(token: "AbCdEfGhIjKl", snapshot: s)
         #expect(handoff.token == "AbCdEfGhIjKl")
         #expect(handoff.route == "H8")
-        #expect(handoff.final == "Mátyásföld alsó")
+        #expect(handoff.final == "Rózsa utca")
         #expect(handoff.eta == "2026-10-09T18:26:00Z")
     }
     @Test func betweenRidesItNamesTheNextRideAndFallsBackToTheLastLegWithoutAFinal() {
         let s = snapshot(
-            legs: [leg(m2, "done", "Örs vezér tere", nil), leg(h8, "upcoming", "Mátyásföld alsó", "2026-10-09T18:25:00Z")],
+            legs: [leg(m2, "done", "Örs vezér tere", nil), leg(h8, "upcoming", "Rózsa utca", "2026-10-09T18:25:00Z")],
             final: nil
         )
         let handoff = ShareHandoff(token: "AbCdEfGhIjKl", snapshot: s)
         #expect(handoff.token == "AbCdEfGhIjKl")
         #expect(handoff.route == "H8")
-        #expect(handoff.final == "Mátyásföld alsó")
+        #expect(handoff.final == "Rózsa utca")
         #expect(handoff.eta == "2026-10-09T18:25:00Z")
     }
     @Test func beforeTheFirstSnapshotOnlyTheLinkGoesOut() {

@@ -248,7 +248,7 @@ private struct RoutineRow<Start: View>: View {
                 start
             }
             VStack(alignment: .leading, spacing: sharesEnd ? 7 : 10) {
-                ForEach(rows.prefix(shown), id: \.self, content: line)
+                ForEach(rows.prefix(shown), id: \.way, content: line)
                 if rows.count > shown {
                     Text("+\(rows.count - shown) útvonal").font(.caption).foregroundStyle(.secondary)
                 }

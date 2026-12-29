@@ -198,8 +198,7 @@ public final class SyncEngine {
         push?.cancel()
         try await alone { [self] in
             guard holdsOthersData, let uid = account.user?.uid else { return }
-            // Another account's position would read as "I removed all these".
-            if keep { try await database.forgetFavoritesCursor() } else {
+            if keep { try await database.moveToNewAccount() } else {
                 try await database.clearPersonalData()
                 onClear?()
             }

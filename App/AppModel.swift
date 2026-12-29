@@ -229,6 +229,7 @@ final class AppModel {
         withAnimation { self.isOnline = isOnline }
         guard isOnline else { return }
         reconnections += 1
+        offerToResume()
         if core.ride.isActive { Task { await core.ride.refreshNow() } }
         Task { await catchUp() }
     }
@@ -256,6 +257,7 @@ final class AppModel {
             core.heartbeat.start()
             core.share.endLeftovers()
             offerToResume()
+            tellWhyItEnded()
             // Back from the system settings, perhaps.
             Task { await checkNotifications() }
             Task {
@@ -332,8 +334,22 @@ final class AppModel {
         return true
     }
 
+    /// From a notification, the lock screen or a widget: whoever comes for the ride gets the ride, or what became of it.
     func openRide() {
-        guard isRiding else { return tab = .ride }
+        // iOS has ended the app meanwhile. They have come back for it, so there is nothing to ask.
+        if !isRiding, !isOpeningRide, let left = leftover ?? interrupted, left.endsAt > Date() {
+            return whenUncovered {
+                self.leftover = nil
+                self.tab = .ride
+                let loading = Notice(text: "Járat betöltése", symbol: "arrow.clockwise")
+                self.notice = loading
+                Task {
+                    await self.resume(left)
+                    if self.notice == loading { self.notice = nil }
+                }
+            }
+        }
+        guard isRiding || core.ride.arrived != nil || core.ride.error != nil else { return tab = .ride }
         // A page that is up would keep the ride from coming up.
         if !showsRide { whenUncovered { self.showsRide = true } }
     }
@@ -489,6 +505,8 @@ final class AppModel {
     func resume(_ left: RideMark) async {
         interrupted = nil
         if let id = left.routineId { await startRoutine(id) } else { await follow { try await core.resume(left) } }
+        // No network, perhaps. It is asked again when there is one, or at the next look.
+        if !isRiding, core.ride.arrived == nil, left.endsAt > Date() { leftover = left }
     }
 
     func startRoutine(_ id: String) async {
@@ -519,11 +537,14 @@ final class AppModel {
     private func rideChanged() {
         if wasRiding && !isRiding { core.sync.schedulePush(); Task { await core.sync.sync(.mutation) } }
         wasRiding = isRiding
-        // The ride screen tells it itself.
-        if !showsRide, let error = core.ride.error {
-            core.ride.clearError()
-            say(error, symbol: "exclamationmark.triangle.fill")
-        }
+        tellWhyItEnded()
+    }
+
+    /// The ride screen tells it itself. In the background nobody would see it: it waits for the next look at the app.
+    private func tellWhyItEnded() {
+        guard !showsRide, presenter.isInForeground, let error = core.ride.error else { return }
+        core.ride.clearError()
+        say(error, symbol: "exclamationmark.triangle.fill")
     }
 
     // MARK: Favourites and account
